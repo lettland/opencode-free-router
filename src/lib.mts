@@ -454,7 +454,8 @@ const RE_SERVER = /\b5\d\d\b|overloaded|unavailable|internal|server.?error|provi
 // A request the model is not at fault for: the conversation is too long, the output was cut or a filter refused it.
 // A user abort never reaches the retry hook, and a transport error that says "aborted" is a provider fault.
 const RE_IGNORE = /context.?overflow|context.?(length|window)|maximum context|prompt is too long|input is too long|output.?length|content.?(filter|policy)/i
-const RE_GONE = /freetiererror|free tier can only|model.?not.?found|no such model|does not exist|unknown model|not supported|no endpoints found|decommissioned|deprecated|\b404\b/i
+// Also a per-minute token cap smaller than the request: it never clears for this prompt.
+const RE_GONE =/freetiererror|free tier can only|model.?not.?found|no such model|does not exist|unknown model|not supported|no endpoints found|decommissioned|deprecated|\b404\b|request too large|tokens per minute/i
 
 export type FailureClass = CooldownClass | "auth"
 

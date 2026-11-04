@@ -228,6 +228,11 @@ test("failure classification", () => {
   assert.equal(klass(fail({ message: "FreeTierError: OpenCode's free tier can only be used from within OpenCode", status: 403 })), "auth", "403 is auth first")
   assert.equal(klass(fail({ message: "FreeTierError: OpenCode's free tier can only be used from within OpenCode" })), "unavailable")
   assert.equal(klass(fail({ message: "model not found", status: 400 })), "unavailable")
+  // A per-minute token cap below the prompt size never clears for this request (Groq free tier, opencode 2 does not retry it).
+  const itpm = "Request too large for model `qwen/qwen3.8-27b` in organization `org_x` service tier `on_demand` on input tokens per minute (ITPM): Limit 7000, Requested 37118, please reduce your message size and try again."
+  assert.equal(klass(fail({ type: "provider.invalid-request", message: itpm })), "unavailable")
+  assert.equal(klass(fail({ type: "provider.invalid-request", message: itpm, status: 413 })), "unavailable")
+  assert.equal(fail({ message: "Request too large", status: 503 }).action, "wait", "a 5xx stays a transient fault")
   assert.equal(klass(fail({ message: "model does not exist", status: 500, attempt: 2 })), "server", "a retried 5xx is a transient fault, not a removal")
   assert.equal(fail({ message: "model does not exist", status: 500 }).action, "wait")
 
