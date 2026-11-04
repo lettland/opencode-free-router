@@ -233,6 +233,8 @@ test("failure classification", () => {
   assert.equal(klass(fail({ type: "provider.invalid-request", message: itpm })), "unavailable")
   assert.equal(klass(fail({ type: "provider.invalid-request", message: itpm, status: 413 })), "unavailable")
   assert.equal(fail({ message: "Request too large", status: 503 }).action, "wait", "a 5xx stays a transient fault")
+  const tpm = "Rate limit reached for model `x` on tokens per minute (TPM): Limit 6000, Used 5000, Requested 2000. Please try again in 3s."
+  assert.equal(fail({ type: "provider.rate-limit", message: tpm }).action, "wait", "a transient TPM rate limit is not a removal")
   assert.equal(klass(fail({ message: "model does not exist", status: 500, attempt: 2 })), "server", "a retried 5xx is a transient fault, not a removal")
   assert.equal(fail({ message: "model does not exist", status: 500 }).action, "wait")
 
