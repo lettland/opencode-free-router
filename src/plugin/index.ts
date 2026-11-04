@@ -306,18 +306,21 @@ function createFailover(cfg: Config, chooser: Chooser, sessions: Sessions) {
     })
     // Whatever stops the switch from here on, the error surfaces now instead of opencode's own wait.
     e.decision = { retry: false }
-    if (t.switches >= cfg.maxSwitchesPerTurn) {
+    const to = await chooser.choose(sid, [from])
+    // A bad or missing key, or a model that is gone, fails at once and is cooled above: switching off it to
+    // a model that is not cooling costs no budget. Each such switch cools one more, so the chain ends.
+    const free = (c.klass === "auth" || c.klass === "unavailable") && !!to && !coolingUntil(readState(), to)
+    if (!free && t.switches >= cfg.maxSwitchesPerTurn) {
       log(`give up ${sid}: already switched ${t.switches} times this turn; leaving ${from} (${c.klass})`)
       return
     }
-    const to = await chooser.choose(sid, [from])
     if (!to) {
       log(`no alternative for ${sid}; staying on ${from} (${c.klass})`)
       return
     }
     // The budget is spent and `from` marked left before the switch, so one that stops half-way counts.
     // With autoContinue off nothing may retry on the old model mid-turn: the next message uses the new one.
-    t.switches++
+    if (!free) t.switches++
     t.attemptAtSwitch = e.attempt
     t.left.set(from, cfg.autoContinue ? 0 : 1)
     // A model the session comes back to is a pick again, not one it has left.

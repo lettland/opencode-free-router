@@ -585,28 +585,50 @@ test("hook failures are logged cut to 200 characters with a few stack frames", a
 test("failovers stop at maxSwitchesPerTurn and when nothing else is left; a new execution gets a new budget", async () => {
   writeJSON("config.json", { maxSwitchesPerTurn: 1 })
   const gone = { type: "provider.invalid-request", message: "model not found", status: 404, retry: false }
+  // Quota: a failover that spends budget (a gone model or a bad key does not, see the next test).
+  const spent = { ...quota, retry: false }
   const p = await start({ sessions: { s1: {} } })
   await p.prompt("s1")
   await p.emit("session.execution.started", "s1")
-  assert.deepEqual(await p.retry("s1", gone), IMMEDIATELY)
-  assert.equal(readState().cooldowns["opencode/a-free"]?.reason, "model not found")
+  assert.deepEqual(await p.retry("s1", spent), IMMEDIATELY)
+  assert.equal(readState().cooldowns["opencode/a-free"]?.klass, "quota")
 
   // Spent: the error surfaces now instead of sleeping, and the model is still cooled.
-  assert.deepEqual(await p.retry("s1", { ...gone, model: "opencode/b-free", attempt: 3 }), { retry: false })
-  assert.match(logText(), /give up s1: already switched 1 times this turn; leaving opencode\/b-free \(unavailable\)\n/)
+  assert.deepEqual(await p.retry("s1", { ...spent, model: "opencode/b-free", attempt: 3 }), { retry: false })
+  assert.match(logText(), /give up s1: already switched 1 times this turn; leaving opencode\/b-free \(quota\)\n/)
   assert.ok(readState().cooldowns["opencode/b-free"])
   assert.equal(readState().sessions.s1?.model, "opencode/b-free")
 
   // A queued message starts a new execution, and with it a new budget.
   await p.emit("session.execution.succeeded", "s1")
   await p.emit("session.execution.started", "s1")
-  assert.deepEqual(await p.retry("s1", { ...gone, model: "opencode/b-free", attempt: 2 }), IMMEDIATELY)
+  assert.deepEqual(await p.retry("s1", { ...spent, model: "opencode/b-free", attempt: 2 }), IMMEDIATELY)
   assert.equal(readState().sessions.s1?.model, "opencode/c-free")
 
   const lone = await start({ models: [listed("opencode/a-free")], sessions: { s2: {} } })
   await lone.prompt("s2")
   assert.deepEqual(await lone.retry("s2", gone), { retry: false })
   assert.match(logText(), /no alternative for s2; staying on opencode\/a-free \(unavailable\)\n/)
+})
+
+test("bad keys and gone models switch without spending the budget, until only cooling models are left", async () => {
+  writeJSON("config.json", { maxSwitchesPerTurn: 1 })
+  writeJSON("ranking.json", { models: [{ id: "opencode/a-free" }, { id: "groq/b" }, { id: "cerebras/c" }] })
+  const models = [listed("opencode/a-free"), listed("groq/b"), listed("cerebras/c")]
+  const p = await start({ models, sessions: { s1: {} } })
+  await p.prompt("s1")
+  await p.emit("session.execution.started", "s1")
+  assert.deepEqual(await p.retry("s1", { type: "provider.auth", message: "Wrong API Key", status: 401, retry: false }), IMMEDIATELY)
+  assert.deepEqual(await p.retry("s1", { model: "groq/b", type: "provider.invalid-request", message: "Request too large", status: 413, attempt: 3, retry: false }), IMMEDIATELY)
+  assert.equal(readState().sessions.s1?.model, "cerebras/c", "two switches with a budget of one")
+  assert.ok(!logText().includes("give up"))
+
+  // Nothing fresh is left: the switch onto a cooling model spends the budget, and the next failure gives up.
+  assert.deepEqual(await p.retry("s1", { model: "cerebras/c", type: "provider.auth", message: "Wrong API Key", status: 401, attempt: 4, retry: false }), IMMEDIATELY)
+  assert.match(logText(), /WARN all free models are cooling down/)
+  const last = readState().sessions.s1?.model ?? ""
+  assert.deepEqual(await p.retry("s1", { model: last, type: "provider.auth", message: "Wrong API Key", status: 401, attempt: 5, retry: false }), { retry: false })
+  assert.match(logText(), /give up s1: already switched 1 times this turn/)
 })
 
 test("when the event stream ends the next prompt starts a fresh turn", async () => {
