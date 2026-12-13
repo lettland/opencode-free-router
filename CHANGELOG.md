@@ -6,6 +6,12 @@ release. A `[minor]` or `[major]` marker in a commit subject picks the bump; oth
 
 ## Unreleased
 
+## 0.1.4 — 2026-12-13
+
+- Do not spend the switch budget on bad keys or gone models
+- Match only 'Request too large' for token-cap failover
+- Fail over on per-minute token caps smaller than the request
+
 ## 0.1.3 — 2026-10-19
 
 - **Breaking: opencode 2 only.** The plugin is ported to opencode 2's plugin API; opencode 1.x is no
