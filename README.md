@@ -157,6 +157,7 @@ Everything is optional. Nested maps merge with the defaults key by key.
 |---|---|---|
 | `freeTier` | see table above | allowlist: provider → model globs; `"$zero"` = models priced 0 |
 | `excludeProviders` | `[]` | never use these, e.g. `["openrouter"]` for sensitive code |
+| `hidePaid` | `["openrouter"]` | remove the paid models of these providers from opencode, `/model` included; `[]` keeps them |
 | `minContext` | `64000` | minimum context window |
 | `weights` | agent 0.35, webdev 0.35, text 0.15, AA coding 0.25, agentic 0.25, intelligence 0.15 | score weights |
 | `stealthScore` | `0.95` | score for unbenchmarked stealth models |
