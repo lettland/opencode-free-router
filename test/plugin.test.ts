@@ -103,9 +103,19 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
   const calls = { list: 0, switches: new Array<{ sessionID: string; model: Ref }>(), updates: new Array<{ sessionID: string; metadata: unknown }>() }
   const hooks: { prompt?: (e: SessionPrompt) => Promise<void> | void; retry?: (e: SessionRetry) => Promise<void> | void } = {}
   const disposed = new Array<string>()
+  const visible = new Array<string>()
   const feed = createFeed()
   const ctx: RouterContext = {
     model: {
+      transform: async (callback) => {
+        const catalog = Array.isArray(models) ? (models as Ref[]).slice() : []
+        callback({
+          list: (providerID) => catalog.filter((m) => m.providerID === providerID),
+          remove: (_, id) => void catalog.splice(catalog.findIndex((m) => m.id === id), 1),
+        })
+        visible.push(...catalog.map((m) => `${m.providerID}/${m.id}`))
+        return { dispose: async () => void disposed.push("model") }
+      },
       list: async () => {
         calls.list++
         if (models instanceof Error) throw models
@@ -136,7 +146,7 @@ function fakeContext({ models = MODELS, sessions = {}, defaultModel = ref(FREE_A
     },
     event: { subscribe: subscribe ?? feed.subscribe },
   }
-  return { ctx, calls, hooks, state, disposed, feed }
+  return { ctx, calls, hooks, state, disposed, visible, feed }
 }
 
 async function start(opts: FakeOptions = {}) {
@@ -201,6 +211,15 @@ test("free/auto gets the best free model, which then sticks to the session and i
   assert.deepEqual(await p.retry("s4", { model: "openai/gpt", status: 401, type: "provider.auth", message: "Unauthorized", retry: false }), { retry: false })
   assert.equal(readState().sessions.s4, undefined)
   assert.deepEqual(readState().cooldowns, {})
+})
+
+test("paid OpenRouter models are hidden unless the config keeps them", async () => {
+  const models = [listed("openrouter/a:free"), listed("openrouter/paid", { cost: PAID }), listed("openrouter/openrouter/auto"), listed("openai/gpt", { cost: PAID })]
+  assert.deepEqual((await start({ models })).visible, ["openrouter/a:free", "openai/gpt"])
+  for (const config of [{ hidePaid: [] }, { excludeProviders: ["openrouter"] }]) {
+    writeJSON("config.json", config)
+    assert.equal((await start({ models })).visible.length, 4, JSON.stringify(config))
+  }
 })
 
 test("existing metadata is kept when the pick is recorded", async () => {
@@ -733,7 +752,7 @@ test("a failing event stream is logged and leaves every session not busy", async
 test("cleanup stops the event stream and disposes both hooks", async () => {
   const p = await start()
   await p.cleanup?.()
-  assert.deepEqual(p.disposed.sort(), ["prompt", "retry"])
+  assert.deepEqual(p.disposed.sort(), ["model", "prompt", "retry"])
   assert.equal(p.feed.aborted, true)
 })
 

@@ -6,6 +6,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { SessionPrompt, SessionRetry } from "@opencode/plugin/promise/session"
 import {
   DIR,
+  isFree,
   isVirtual,
   readJSON,
   writeJSONAtomic,
@@ -41,10 +42,16 @@ interface Registration {
   dispose(): Promise<void>
 }
 
+interface ModelEditor {
+  list(providerID: string): readonly unknown[]
+  remove(providerID: string, modelID: string): void
+}
+
 // The part of opencode's plugin context the router uses. Tests pass a fake; opencode's own context
 // has to fit it too, which `satisfies Plugin.Plugin` at the end of this file checks.
 export interface RouterContext {
   model: {
+    transform(callback: (editor: ModelEditor) => void): Promise<Registration>
     list(): Promise<{ data: unknown[] }>
     default(): Promise<{ data: { providerID: string; id: string } | null }>
   }
@@ -424,6 +431,18 @@ function after(previous: Promise<void>) {
   })
 }
 
+// Drops the paid models of the `hidePaid` providers from opencode's catalog, so /model offers only free
+// ones. An excluded provider is not the router's business and keeps its whole list.
+function hidePaid(editor: ModelEditor, cfg: Config) {
+  for (const provider of cfg.hidePaid) {
+    if (cfg.excludeProviders.includes(provider)) continue
+    for (const entry of [...editor.list(provider)]) {
+      const model = decodeModel(entry)
+      if (model && !isFree(model, cfg)) editor.remove(provider, model.id)
+    }
+  }
+}
+
 const plugin = {
   id: "free-router",
   async setup(ctx: RouterContext) {
@@ -439,6 +458,7 @@ const plugin = {
     const { onPrompt, onRetry } = createRouter(cfg, turns, chooser, createSessions(ctx, chooser))
 
     const registrations = [
+      await ctx.model.transform((editor) => hidePaid(editor, cfg)),
       await ctx.session.hook("prompt", (e) => guarded("prompt", e.sessionID, () => onPrompt(e))),
       await ctx.session.hook("retry", async (e) => {
         const t = turns.of(e.sessionID)

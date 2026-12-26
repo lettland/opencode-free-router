@@ -135,6 +135,7 @@ export interface Config {
   minContext: number
   freeTier: Record<string, string[]>
   excludeProviders: string[]
+  hidePaid: string[]
   weights: Record<string, number>
   stealthScore: number
   unscoredBase: number
@@ -155,6 +156,7 @@ export function mergeConfig(user: unknown): Config {
     minContext: optNumber(u.minContext) ?? d.minContext,
     freeTier: { ...d.freeTier, ...entries(u.freeTier, (x) => (isArray(x) ? stringList(x) : undefined)) },
     excludeProviders: isArray(u.excludeProviders) ? stringList(u.excludeProviders) : d.excludeProviders,
+    hidePaid: isArray(u.hidePaid) ? stringList(u.hidePaid) : d.hidePaid,
     weights: { ...d.weights, ...entries(u.weights, optNumber) },
     stealthScore: optNumber(u.stealthScore) ?? d.stealthScore,
     unscoredBase: optNumber(u.unscoredBase) ?? d.unscoredBase,
@@ -213,6 +215,7 @@ export const DEFAULT_CONFIG: Config = {
   maxSwitchesPerTurn: 3,
   autoContinue: true,
   refreshHours: 6,
+  hidePaid: ["openrouter"],
 }
 
 // ---------- merge-on-write state ----------
@@ -277,6 +280,8 @@ export const key = (m: ModelInfo) => `${m.providerID}/${m.id}`
 export function isFree(model: ModelInfo, cfg: Config) {
   const provider = model.providerID
   if (cfg.excludeProviders.includes(provider)) return false
+  // OpenRouter's own routers (auto, free, fusion, ...) report cost 0 but pick per request, possibly paid models.
+  if (provider === "openrouter" && model.id.startsWith("openrouter/")) return false
   const c = model.cost
   const zero = !!c && c.input === 0 && c.output === 0
   return (cfg.freeTier[provider] ?? []).some((p) => (p === "$zero" ? zero : glob(p, model.id)))
@@ -287,8 +292,6 @@ const NON_CHAT = /content-safety|guard|lyria|tts|whisper|embed|rerank|image|audi
 export function isEligible(model: ModelInfo, cfg: Config, pins: Pick<Pins, "ban"> = { ban: [] }) {
   const id = key(model)
   if (isVirtual({ providerID: model.providerID, modelID: model.id })) return false
-  // OpenRouter's own routers (auto, free, fusion, ...) report cost 0 but pick per request, possibly paid models.
-  if (model.providerID === "openrouter" && model.id.startsWith("openrouter/")) return false
   if (pins.ban.includes(id)) return false
   if (NON_CHAT.test(model.id)) return false
   if (model.status === "deprecated" || model.enabled === false) return false

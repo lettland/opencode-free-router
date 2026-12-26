@@ -6,6 +6,9 @@ release. A `[minor]` or `[major]` marker in a commit subject picks the bump; oth
 
 ## Unreleased
 
+- Hide OpenRouter's paid models from opencode, so `/model` lists only its free ones. Set `"hidePaid": []`
+  in `config.json` to keep them
+
 ## 0.1.4 — 2026-12-13
 
 - Do not spend the switch budget on bad keys or gone models
