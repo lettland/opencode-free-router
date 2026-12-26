@@ -127,10 +127,12 @@ than `refreshHours` (6).
    tiers counts as free only if every tier is.
 2. It matches each model against the leaderboards by name. `mimo-v2.6-flash` never matches
    `mimo-v2.6-pro`, and AA's `ling-3-0-flash-fin` matches `ling-3.0-flash-fin-free`.
-3. Each source becomes a percentile. The score is the weighted mean over the sources that matched.
+3. Each source becomes a percentile. Some leaderboards are easier to place high on than others, so the
+   router works out how much from the models listed on several of them and takes it off each result. The
+   score is the weighted mean of what is left, over the sources that matched. A model listed only on an
+   easy leaderboard therefore gains nothing from missing the hard ones.
 4. Models with no benchmarks: stealth models (OpenRouter's `stealth/` listing) score 0.95. Others
-   score about 0.25–0.35, less for small models, so an unknown 2B preview never beats a
-   benchmarked model.
+   score about 0.25–0.35, less for small models, and always rank after the benchmarked ones.
 
 ```sh
 node ~/.config/opencode/free-router/rank.mts --status    # ranking, cooldowns, model per session
@@ -158,7 +160,7 @@ Everything is optional. Nested maps merge with the defaults key by key.
 | `freeTier` | see table above | allowlist: provider → model globs; `"$zero"` = models priced 0 |
 | `excludeProviders` | `[]` | never use these, e.g. `["openrouter"]` for sensitive code |
 | `minContext` | `64000` | minimum context window |
-| `weights` | agent 0.35, webdev 0.35, text 0.15, AA coding 0.25, agentic 0.25, intelligence 0.15 | score weights |
+| `weights` | agent 0.35, webdev 0.35, text 0.15, AA engineering 0.25, intelligence 0.15 | score weights |
 | `stealthScore` | `0.95` | score for unbenchmarked stealth models |
 | `cooldownMinutes` | quota 360, rate 10, server 5, unavailable 1440 | how long a failed model sits out, unless `retry-after` says longer |
 | `maxSwitchesPerTurn` | `3` | failover budget per message |

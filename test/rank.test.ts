@@ -50,9 +50,9 @@ const ROUTES = [
   {
     match: "models/free?page=1",
     headers: { "x-api-key": "k" },
-    body: { data: [{ slug: "big-model", evaluations: { artificial_analysis_coding_index: 60 } }, { name: "Other Model" }], pagination: { has_more: true } },
+    body: { data: [{ slug: "big-model", evaluations: { artificial_analysis_engineering_index: 60 } }, { name: "Other Model" }], pagination: { has_more: true } },
   },
-  { match: "models/free?page=2", headers: { "x-api-key": "k" }, body: { data: [{ slug: "small-model", evaluations: { artificial_analysis_coding_index: 20 } }] } },
+  { match: "models/free?page=2", headers: { "x-api-key": "k" }, body: { data: [{ slug: "small-model", evaluations: { artificial_analysis_engineering_index: 20 } }] } },
   { match: "openrouter.ai/api/v1/models", body: { data: [{ id: "stealth/space-bunny-alpha", name: "Space Bunny Alpha" }, { id: "stealth/quiet-fox", name: "" }, { id: "meta/llama" }] } },
 ]
 
@@ -90,7 +90,7 @@ test("refresh ranks eligible models from every source, then serves from cache", 
   assert.deepEqual(
     models.map((m) => [m.id, m.reason]),
     [
-      ["opencode/big-free", "benchmarks (arena_agent, arena_webdev, aa_coding)"],
+      ["opencode/big-free", "benchmarks (arena_agent, arena_webdev, aa_engineering)"],
       ["opencode/space-bunny-free", "stealth model (no benchmarks yet)"],
     ],
   )

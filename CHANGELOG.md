@@ -6,6 +6,13 @@ release. A `[minor]` or `[major]` marker in a commit subject picks the bump; oth
 
 ## Unreleased
 
+- Correct scores for how easy each leaderboard is, so a model listed only on an easy one no longer
+  outranks a model measured on all of them
+- Use the benchmark entry that has a value when a model matches several and the first is empty
+- Rank models without benchmarks after every model that has them
+- Use Artificial Analysis's engineering index in place of its coding and agentic ones, which its API now
+  returns empty. The weights `aa_coding` and `aa_agentic` are replaced by `aa_engineering`
+
 ## 0.1.4 — 2026-12-13
 
 - Do not spend the switch budget on bad keys or gone models

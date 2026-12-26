@@ -196,8 +196,7 @@ async function refresh() {
   const aa = aaKey ? await cached("aa", 20 * 3600e3, () => aaModels(aaKey), decodeAA, warnings) : []
   if (!aaKey) warnings.push("aa: ARTIFICIAL_ANALYSIS_API_KEY not set, Artificial Analysis scores skipped")
   const aaRows = (metric: string): Row[] => aa.map((m) => ({ name: m.name, value: m.evaluations[metric] }))
-  boards.aa_coding = percentiles(aaRows("artificial_analysis_coding_index"))
-  boards.aa_agentic = percentiles(aaRows("artificial_analysis_agentic_index"))
+  boards.aa_engineering = percentiles(aaRows("artificial_analysis_engineering_index"))
   boards.aa_intelligence = percentiles(aaRows("artificial_analysis_intelligence_index"))
   const stealth = await cached("openrouter_stealth", 3 * 3600e3, openrouterStealth, stringList, warnings)
 

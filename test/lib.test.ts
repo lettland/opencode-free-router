@@ -165,6 +165,31 @@ test("scoring: stealth near top, tiny unscored below scored, pins win", () => {
   assert.equal(pinned[0]?.id, "opencode/nemotron-3-ultra-free")
 })
 
+test("an entry with a value wins over an equal match without one", () => {
+  assert.equal(bestMatch(["glm-5.3"], [{ name: "glm-5-3-low", value: undefined }, { name: "glm-5-3", value: 34 }])?.value, 34)
+})
+
+test("a model listed only on an easy board does not outrank one measured on them all", () => {
+  const row = (name: string, pct: number) => ({ name, value: pct, pct })
+  // The same models place 0.4 higher on text than on webdev.
+  const boards = {
+    arena_text: [row("strong", 0.95), row("weak", 0.6), row("text-only", 0.8)],
+    arena_webdev: [row("strong", 0.55), row("weak", 0.2)],
+    aa_engineering: [{ name: "strong", value: undefined, pct: undefined }],
+  }
+  const recent = { release_date: new Date().toISOString() }
+  const r = score(["text-only", "unknown", "weak", "strong"].map((id) => model("opencode", id, recent)), boards, [], cfg, pins)
+  assert.deepEqual(
+    r.map((m) => [m.id, m.score]),
+    [
+      ["opencode/strong", 0.67],
+      ["opencode/text-only", 0.52],
+      ["opencode/weak", 0.32],
+      ["opencode/unknown", 0.35],
+    ],
+  )
+})
+
 test("free filter", () => {
   assert.ok(isFree(model("opencode", "x-free"), cfg))
   assert.ok(!isFree(model("openai", "gpt-x", { cost: { input: 1, output: 2 } }), cfg))

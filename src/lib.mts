@@ -204,7 +204,7 @@ export const DEFAULT_CONFIG: Config = {
     google: ["*flash*", "*gemma*"],
   },
   excludeProviders: [],
-  weights: { arena_agent: 0.35, arena_webdev: 0.35, arena_text: 0.15, aa_coding: 0.25, aa_agentic: 0.25, aa_intelligence: 0.15 },
+  weights: { arena_agent: 0.35, arena_webdev: 0.35, arena_text: 0.15, aa_engineering: 0.25, aa_intelligence: 0.15 },
   stealthScore: 0.95,
   unscoredBase: 0.25,
   unscoredRecencyMax: 0.1,
@@ -351,7 +351,7 @@ export function bestMatch<R extends Row>(names: string[], rows: R[]) {
     for (const r of rows) {
       const extra = fit(ct, r.tokens ?? (r.tokens = tokens(r.name)))
       if (extra < 0) continue
-      const higher = r.value !== undefined && best?.row.value !== undefined && r.value > best.row.value
+      const higher = r.value !== undefined && (best?.row.value === undefined || r.value > best.row.value)
       if (!best || extra < best.extra || (extra === best.extra && higher)) best = { row: r, extra }
     }
   }
@@ -395,31 +395,74 @@ export interface Scored {
   release_date: string | null
 }
 
+type Results = Record<string, number>
+
+// Weighted mean of a model's percentiles, each less its board's ease.
+function level(results: Results, weights: Record<string, number>, ease: Results) {
+  let num = 0
+  let den = 0
+  for (const [src, pct] of Object.entries(results)) {
+    const w = weights[src] ?? 0
+    num += w * (pct - (ease[src] ?? 0))
+    den += w
+  }
+  return num / den
+}
+
+// How much higher than elsewhere the same models place on each board, by least squares over the models on
+// two boards or more. Without it a model listed only on an easy board outranks one measured on them all.
+// The weighted mean is 0, so a model that is on every board scores its plain weighted mean.
+export function boardEase(boards: Record<string, RankedRow[]>, weights: Record<string, number>) {
+  const models = new Map<string, Results>()
+  for (const [src, rows] of Object.entries(boards)) {
+    for (const r of rows) {
+      if (r.pct === undefined) continue
+      const name = [...new Set(tokens(r.name))].sort().join(" ")
+      const results = models.get(name) ?? {}
+      results[src] = Math.max(results[src] ?? 0, r.pct)
+      models.set(name, results)
+    }
+  }
+  const shared = [...models.values()].filter((results) => Object.keys(results).length > 1)
+  const ease: Results = Object.fromEntries(Object.keys(boards).map((src) => [src, 0]))
+  for (let i = 0; i < 100; i++) {
+    const levels = shared.map((results) => level(results, weights, ease))
+    for (const src of Object.keys(ease)) {
+      const gaps = shared.flatMap((results, j) => (results[src] === undefined ? [] : [results[src] - (levels[j] ?? 0)]))
+      if (gaps.length) ease[src] = gaps.reduce((a, b) => a + b, 0) / gaps.length
+    }
+    const mean = level(ease, weights, {})
+    for (const src of Object.keys(ease)) ease[src] = (ease[src] ?? 0) - mean
+  }
+  return ease
+}
+
+// Best first; models without benchmarks come after every model that has them.
 // boards: {arena_agent: rows, ...} with pct; stealth: names of stealth models; now: ms
 export function score(cands: ModelInfo[], boards: Record<string, RankedRow[]>, stealth: string[], cfg: Config, pins: Pins, now = Date.now()) {
   const out: Scored[] = []
+  const unscored: Scored[] = []
+  const live = Object.fromEntries(Object.entries(boards).filter(([src, rows]) => cfg.weights[src] && rows.some((r) => r.pct !== undefined)))
+  const ease = boardEase(live, cfg.weights)
   for (const m of cands) {
     const id = key(m)
     const alias = pins.alias[id]
     const names = alias ? [alias] : [m.id, m.name ?? ""].filter((n) => n !== "")
     const sources: Record<string, SourceHit> = {}
-    let num = 0
-    let den = 0
-    for (const [src, rows] of Object.entries(boards)) {
-      const w = cfg.weights[src]
-      if (!w || !rows.length) continue
+    const results: Results = {}
+    for (const [src, rows] of Object.entries(live)) {
       const hit = bestMatch(names, rows)
       if (!hit || hit.pct === undefined) continue
       sources[src] = { as: hit.name, value: hit.value, pct: +hit.pct.toFixed(3) }
-      num += w * hit.pct
-      den += w
+      results[src] = hit.pct
     }
+    const benchmarked = Object.keys(results).length > 0
     let s: number
     let reason: string
     const own = [tokens(m.id), tokens(m.name ?? "")].filter((t) => t.length)
-    const isStealth = !den && stealth.some((n) => own.some((t) => fit(t, tokens(n)) >= 0))
-    if (den) {
-      s = num / den
+    const isStealth = !benchmarked && stealth.some((n) => own.some((t) => fit(t, tokens(n)) >= 0))
+    if (benchmarked) {
+      s = level(results, cfg.weights, ease)
       reason = `benchmarks (${Object.keys(sources).join(", ")})`
     } else if (isStealth) {
       s = cfg.stealthScore
@@ -438,9 +481,11 @@ export function score(cands: ModelInfo[], boards: Record<string, RankedRow[]>, s
       s = 2 - pins.pin.indexOf(id) * 0.01
       reason = "pinned"
     }
-    out.push({ id, score: +s.toFixed(4), reason, sources, release_date: m.release_date ?? null })
+    const list = reason.startsWith("unscored") ? unscored : out
+    list.push({ id, score: +s.toFixed(4), reason, sources, release_date: m.release_date ?? null })
   }
-  return out.sort((a, b) => b.score - a.score)
+  const best = (a: Scored, b: Scored) => b.score - a.score
+  return [...out.sort(best), ...unscored.sort(best)]
 }
 
 // The model ids of a ranking.json, best first.
