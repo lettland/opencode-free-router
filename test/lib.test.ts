@@ -4,27 +4,24 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { asArray, asObject, tokens, fit, bestMatch, percentiles, score, isFree, isEligible, key, looksSmall, classifyFailure, pick, orderCandidates, mergeState, mergeConfig, readJSON, writeJSONAtomic, loadConfig, loadPins, coolingUntil, split, decodeModel, decodeState, rankedIds, DEFAULT_CONFIG as cfg } from "../src/lib.mts"
+import { asArray, asObject, tokens, fit, bestMatch, score, isFree, isEligible, key, looksSmall, classifyFailure, pick, orderCandidates, mergeState, mergeConfig, readJSON, writeJSONAtomic, loadConfig, loadPins, coolingUntil, split, decodeModel, decodeState, rankedIds, DEFAULT_CONFIG as cfg } from "../src/lib.mts"
 import type { FailureDecision, FailureInfo, ModelInfo, Pins } from "../src/lib.mts"
 
 test("config merge keeps nested defaults", () => {
-  const c = mergeConfig({ freeTier: { groq: [] }, weights: { arena_agent: 1 }, minContext: 1000 })
+  const c = mergeConfig({ freeTier: { groq: [] }, minContext: 1000 })
   assert.deepEqual(c.freeTier.groq, [])
   assert.deepEqual(c.freeTier.cerebras, ["*"], "untouched provider keeps its default")
-  assert.equal(c.weights.arena_agent, 1)
-  assert.equal(c.weights.arena_webdev, 0.35)
   assert.equal(c.minContext, 1000)
   assert.equal(c.cooldownMinutes.quota, 360)
 })
 
 test("config values of the wrong type keep their defaults", () => {
-  const c = mergeConfig({ minContext: "1000", autoContinue: false, excludeProviders: ["groq", 7], freeTier: { groq: "*", nvidia: ["*"] }, weights: { arena_agent: "1" }, cooldownMinutes: { quota: null, rate: 1 } })
+  const c = mergeConfig({ minContext: "1000", autoContinue: false, excludeProviders: ["groq", 7], freeTier: { groq: "*", nvidia: ["*"] }, cooldownMinutes: { quota: null, rate: 1 } })
   assert.equal(c.minContext, cfg.minContext)
   assert.equal(c.autoContinue, false)
   assert.deepEqual(c.excludeProviders, ["groq"], "non-string entries are dropped")
   assert.deepEqual(c.freeTier.groq, cfg.freeTier.groq, "a glob list must be a list")
   assert.deepEqual(c.freeTier.nvidia, ["*"])
-  assert.equal(c.weights.arena_agent, cfg.weights.arena_agent)
   assert.deepEqual(c.cooldownMinutes, { ...cfg.cooldownMinutes, rate: 1 })
   assert.deepEqual(mergeConfig([1, 2]), cfg, "not an object at all")
 })
@@ -142,11 +139,6 @@ test("name matching", () => {
   assert.deepEqual(tokens("gemma-4-26b-a4b-it"), ["gemma", "4", "26b", "a4b"])
 })
 
-test("percentiles", () => {
-  const p = percentiles([{ value: 10 }, { value: 30 }, { value: 20 }])
-  assert.deepEqual(p.map((r) => r.pct), [0, 1, 0.5])
-})
-
 test("small-model detection", () => {
   assert.ok(looksSmall("liquid/lfm-2.5-2.6b:free"))
   assert.ok(looksSmall("nemotron-3.5-lightning-free"))
@@ -154,15 +146,33 @@ test("small-model detection", () => {
   assert.ok(!looksSmall("space-bunny-free"))
 })
 
-test("scoring: stealth near top, tiny unscored below scored, pins win", () => {
-  const boards = { arena_webdev: percentiles([{ name: "nvidia-nemotron-3-ultra-550b", value: 1500 }, { name: "big-model", value: 1700 }, { name: "weak", value: 1000 }]) }
-  const cands = [model("opencode", "nemotron-3-ultra-free"), model("opencode", "space-bunny-free", { name: "Space Bunny Free" }), model("openrouter", "liquid/lfm-2.5-2.6b:free", { release_date: new Date().toISOString().slice(0, 10) })]
-  const r = score(cands, boards, ["Space Bunny Alpha"], cfg, pins)
-  assert.equal(r[0]?.id, "opencode/space-bunny-free")
-  assert.equal(r[1]?.id, "opencode/nemotron-3-ultra-free")
-  assert.equal(r.at(-1)?.id, "openrouter/liquid/lfm-2.5-2.6b:free")
-  const pinned = score(cands, boards, ["Space Bunny Alpha"], cfg, { ...pins, pin: ["opencode/nemotron-3-ultra-free"] })
-  assert.equal(pinned[0]?.id, "opencode/nemotron-3-ultra-free")
+test("an entry with a value wins over an equal match without one", () => {
+  assert.equal(bestMatch(["glm-5.3"], [{ name: "glm-5-3-low", value: undefined }, { name: "glm-5-3", value: 34 }])?.value, 34)
+})
+
+test("scoring keeps AA's general index and converts other results to it only for models without one", () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `known-${i}x`)
+  const board = (value: (i: number) => number, extra: Record<string, number>) => [...ids.map((name, i) => ({ name, value: value(i) })), ...Object.entries(extra).map(([name, value]) => ({ name, value }))]
+  const boards = {
+    aa_intelligence: board((i) => 10 + i * 4, { rated: 20 }),
+    aa_engineering: board((i) => 20 + i * 4, { rated: 34, indexed: 40 }),
+    arena_webdev: board((i) => 1000 + i * 100, { rated: 1400, indexed: 1700, "arena-only": 1500, "off-scale": 9000 }),
+    arena_text: board((i) => (i * 7) % 12, { "noise-only": 11 }),
+    hf_new: [{ name: "too-few", value: 90 }, { name: "known-1x", value: 80 }],
+  }
+  const names = ["noise-only", "too-few", "space-bunny-free", "arena-only", "rated", "indexed", "off-scale"]
+  const cands = names.map((id) => model("opencode", id, { release_date: "2020-01-01" }))
+  const rank = (c = cfg, p = pins) => score(cands, boards, ["Space Bunny Alpha"], c, p)
+  const r = rank()
+  const get = (id: string) => r.find((m) => m.id === `opencode/${id}`)
+  assert.equal(get("rated")?.score, 20, "AA's own score is left alone")
+  assert.deepEqual(Object.keys(get("indexed")?.sources ?? {}), ["aa_engineering"], "AA's other indices come before other boards")
+  assert.ok(Math.abs((get("indexed")?.score ?? 0) - 30) < 3)
+  assert.ok(Math.abs((get("arena-only")?.score ?? 0) - 30) < 3)
+  assert.equal(get("off-scale")?.score, 54, "never above the best AA score it was calibrated with")
+  assert.deepEqual(r.slice(4).map((m) => m.reason), ["unscored", "unscored", "unscored, stealth model"], "boards that do not predict AA or share too few models are ignored")
+  assert.equal(rank({ ...cfg, stealthScore: 25 })[3]?.id, "opencode/space-bunny-free", "stealthScore is on AA's scale")
+  assert.equal(rank(cfg, { ...pins, pin: ["opencode/too-few"] })[0]?.id, "opencode/too-few")
 })
 
 test("free filter", () => {
@@ -193,6 +203,7 @@ test("free filter", () => {
   assert.ok(!isEligible(model("openrouter", "nvidia/nemotron-3.5-content-safety:free"), cfg, pins))
   assert.ok(!isEligible(model("opencode", "y-free"), cfg, { ...pins, ban: ["opencode/y-free"] }))
   assert.ok(!isEligible(model("openrouter", "openrouter/auto"), cfg, pins), "OpenRouter routers can bill paid models")
+  assert.ok(!isEligible(model("openrouter", "~z-ai/glm-latest:free"), cfg, pins), "alias of another listed model")
   assert.ok(!isEligible(model("google", "gemini-3.1-flash-live-preview"), cfg, pins), "realtime audio model")
   assert.ok(isEligible(model("openrouter", "stealth/space-bunny-alpha"), cfg, pins))
   assert.ok(isEligible(model("zai", "glm-4.7-flash"), cfg, pins), "free GLM Flash model is usable")

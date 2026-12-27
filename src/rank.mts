@@ -15,7 +15,9 @@ import {
   loadConfig,
   loadPins,
   isEligible,
-  percentiles,
+  bestMatch,
+  boardNames,
+  REFERENCE,
   score,
   coolingUntil,
   decodeModel,
@@ -30,7 +32,7 @@ import {
   stringList,
   errorText,
 } from "./lib.mts"
-import type { JsonObject, ModelInfo, RankedRow, Row, Scored, SourceHit } from "./lib.mts"
+import type { JsonObject, ModelInfo, Row, Scored, SourceHit } from "./lib.mts"
 
 const arg = (name: string) => {
   const i = process.argv.indexOf(name)
@@ -40,12 +42,30 @@ const CONFIG_FILE = path.resolve(arg("--config") ?? path.join(DIR, "free.jsonc")
 const CACHE = path.join(DIR, "cache")
 const HF = "https://datasets-server.huggingface.co/rows?dataset=lmarena-ai/leaderboard-dataset&split=latest"
 const ARENA: Record<string, [config: string, field: string]> = { arena_agent: ["agent", "score"], arena_webdev: ["webdev", "rating"], arena_text: ["text", "rating"] }
+const HUB = "https://huggingface.co/api"
+// Agentic coding benchmarks on Hugging Face; a new version of one is a new task of the same dataset.
+const HUB_BENCHMARKS = ["harborframework/terminal-bench-2.1", "harborframework/terminal-bench", "datacurve/deep-swe"]
+const BOARD_TTL = 20 * 3600e3
 const AA_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 
 // An Artificial Analysis model: its slug (or name) and its index scores.
 interface AAModel {
   name: string
   evaluations: Record<string, number>
+}
+
+interface OpenRouterModel {
+  id: string
+  name: string | undefined
+  hub: string | undefined // Hugging Face id
+  indices: Record<string, number> // Artificial Analysis's
+}
+
+// A benchmark result a model reports on its Hugging Face page.
+interface HubResult {
+  dataset: string
+  task: string
+  value: number
 }
 
 interface Ranking {
@@ -133,13 +153,65 @@ async function aaModels(key: string) {
   return out
 }
 
-async function openrouterStealth() {
-  const d = asObject(await getJSON("https://openrouter.ai/api/v1/models"))
-  return list(d.data, (x) => {
+const decodeOpenRouter = (v: unknown) =>
+  list(v, (x): OpenRouterModel | undefined => {
     const m = asObject(x)
     const id = optString(m.id)
-    return id?.startsWith("stealth/") ? optString(m.name) || id : undefined
+    return id === undefined ? undefined : { id, name: optString(m.name), hub: optString(m.hub), indices: entries(m.indices, optNumber) }
   })
+
+async function openrouterModels() {
+  const d = asObject(await getJSON("https://openrouter.ai/api/v1/models"))
+  return decodeOpenRouter(list(d.data, asObject).map((m) => ({ ...m, hub: m.hugging_face_id, indices: asObject(m.benchmarks).artificial_analysis })))
+}
+
+// One board per Artificial Analysis index, whatever indices it publishes.
+function aaBoards(models: AAModel[]) {
+  const metric = (k: string) => k.match(/^(?:artificial_analysis_)?(\w+)_index$/)?.[1]
+  const rows = models.map((m) => ({ name: m.name, values: new Map(Object.entries(m.evaluations).map(([k, v]) => [metric(k), v])) }))
+  const metrics = new Set(rows.flatMap((r) => [...r.values.keys()]))
+  return Object.fromEntries([...metrics].flatMap((k) => (k ? [[`aa_${k}`, rows.map((r): Row => ({ name: r.name, value: r.values.get(k) }))]] : [])))
+}
+
+const decodeResults = (v: unknown) =>
+  list(v, (x): HubResult | undefined => {
+    const r = asObject(x)
+    const dataset = optString(r.dataset)
+    const task = optString(r.task)
+    const value = optNumber(r.value)
+    return dataset === undefined || task === undefined || value === undefined ? undefined : { dataset, task, value }
+  })
+
+async function hubResults(id: string) {
+  const d = asObject(await getJSON(`${HUB}/models/${encodeURI(id)}?expand[]=evalResults`))
+  return decodeResults(
+    list(d.evalResults, (x) => {
+      const { dataset, value } = asObject(asObject(x).data)
+      return { dataset: asObject(dataset).id, task: asObject(dataset).task_id, value }
+    }),
+  )
+}
+
+const hubLeaderboard = async (dataset: string, task: string) =>
+  decodeRows(list(await getJSON(`${HUB}/datasets/${dataset}/leaderboard?task_id=${encodeURIComponent(task)}`), (x) => ({ name: asObject(x).modelId, value: asObject(x).value })))
+
+// The benchmarks reported by the models in `cands`, each with its leaderboard to calibrate it. A model can be
+// missing from the leaderboard, so its own results are added.
+async function hubBoards(cands: string[][], catalog: OpenRouterModel[], warnings: string[]) {
+  const file = (s: string) => s.replace(/[^\w.-]+/g, "_")
+  const onHub = catalog.flatMap((m) => (m.hub ? [{ name: m.id, value: undefined, hub: m.hub }] : []))
+  const names = new Map(onHub.map((m) => [m.hub.toLowerCase(), m.name]))
+  const models = new Map(cands.flatMap((c) => bestMatch(c, onHub) ?? []).map((m) => [m.hub, m.name]))
+  const boards: Record<string, Row[]> = {}
+  for (const [hub, name] of models) {
+    for (const r of await cached(`hub_model_${file(hub)}`, BOARD_TTL, () => hubResults(hub), decodeResults, warnings)) {
+      if (!HUB_BENCHMARKS.includes(r.dataset)) continue
+      const src = `hf_${file(r.task)}`
+      boards[src] ??= (await cached(src, BOARD_TTL, () => hubLeaderboard(r.dataset, r.task), decodeRows, warnings)).map((x) => ({ ...x, name: names.get(x.name.toLowerCase()) ?? x.name }))
+      boards[src].push({ name, value: r.value })
+    }
+  }
+  return boards
 }
 
 // Fields of a model entry that can hold credentials (provider settings carry the API key).
@@ -188,22 +260,23 @@ async function refresh() {
   fs.mkdirSync(CACHE, { recursive: true })
   writeJSONAtomic(path.join(CACHE, "candidates.json"), raw) // model metadata only, for debugging eligibility
 
-  const boards: Record<string, RankedRow[]> = {}
-  for (const [src, [config, field]] of Object.entries(ARENA)) {
-    boards[src] = percentiles(await cached(src, 20 * 3600e3, () => arenaBoard(config, field), decodeRows, warnings))
-  }
+  const catalog = await cached("openrouter", 3 * 3600e3, openrouterModels, decodeOpenRouter, warnings)
   const aaKey = process.env.ARTIFICIAL_ANALYSIS_API_KEY
-  const aa = aaKey ? await cached("aa", 20 * 3600e3, () => aaModels(aaKey), decodeAA, warnings) : []
-  if (!aaKey) warnings.push("aa: ARTIFICIAL_ANALYSIS_API_KEY not set, Artificial Analysis scores skipped")
-  const aaRows = (metric: string): Row[] => aa.map((m) => ({ name: m.name, value: m.evaluations[metric] }))
-  boards.aa_coding = percentiles(aaRows("artificial_analysis_coding_index"))
-  boards.aa_agentic = percentiles(aaRows("artificial_analysis_agentic_index"))
-  boards.aa_intelligence = percentiles(aaRows("artificial_analysis_intelligence_index"))
-  const stealth = await cached("openrouter_stealth", 3 * 3600e3, openrouterStealth, stringList, warnings)
+  const aa = aaKey ? await cached("aa", BOARD_TTL, () => aaModels(aaKey), decodeAA, warnings) : []
+  if (!aaKey) warnings.push("aa: ARTIFICIAL_ANALYSIS_API_KEY not set, using only the Artificial Analysis scores OpenRouter lists")
+  // OpenRouter repeats a model's scores on its ":free" and "~latest" ids.
+  const listed = catalog.filter((m) => !/[:~]/.test(m.id)).map((m) => ({ name: m.id, evaluations: m.indices }))
+  const boards: Record<string, Row[]> = aaBoards([...aa, ...listed])
+  const unrated = cands.map((m) => boardNames(m, pins)).filter((names) => bestMatch(names, boards[REFERENCE] ?? [])?.value === undefined)
+  for (const [src, [config, field]] of Object.entries(ARENA)) {
+    boards[src] = await cached(src, BOARD_TTL, () => arenaBoard(config, field), decodeRows, warnings)
+  }
+  Object.assign(boards, await hubBoards(unrated, catalog, warnings))
+  const stealth = catalog.flatMap((m) => (m.id.startsWith("stealth/") ? [m.name || m.id] : []))
 
   const ranking: Ranking = {
     generatedAt: new Date().toISOString(),
-    attribution: "Scores use LMArena (lmarena-ai/leaderboard-dataset) and Artificial Analysis (artificialanalysis.ai).",
+    attribution: "Scores use Artificial Analysis (artificialanalysis.ai), LMArena (lmarena-ai/leaderboard-dataset) and benchmark results on Hugging Face.",
     candidatesSeen: raw.length,
     warnings,
     models: score(cands, boards, stealth, cfg, pins),
@@ -215,8 +288,9 @@ async function refresh() {
 function decodeHit(v: unknown): SourceHit | undefined {
   const h = asObject(v)
   const as = optString(h.as)
-  const pct = optNumber(h.pct)
-  return as === undefined || pct === undefined ? undefined : { as, value: optNumber(h.value), pct }
+  const value = optNumber(h.value)
+  const aa = optNumber(h.aa)
+  return as === undefined || value === undefined || aa === undefined ? undefined : { as, value, aa }
 }
 
 function decodeScored(v: unknown): Scored | undefined {
@@ -239,7 +313,7 @@ function status() {
   models.forEach((m, i) => {
     const until = coolingUntil(state, m.id, now)
     const cool = until ? `  [cooling until ${new Date(until).toLocaleTimeString()}: ${state.cooldowns[m.id]?.klass ?? "provider"}]` : ""
-    const src = Object.entries(m.sources).map(([k, v]) => `${k}=${v.pct}(${v.as})`).join(" ")
+    const src = Object.entries(m.sources).map(([k, v]) => `${k}=${v.value}(${v.as}, AA ${v.aa})`).join(" ")
     console.log(`${String(i + 1).padStart(2)}. ${m.score.toFixed(3)}  ${m.id}  — ${m.reason}${cool}${src ? `\n      ${src}` : ""}`)
   })
   const sessions = Object.entries(state.sessions).sort((a, b) => b[1].at - a[1].at).slice(0, 10)

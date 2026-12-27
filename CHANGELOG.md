@@ -6,6 +6,15 @@ release. A `[minor]` or `[major]` marker in a commit subject picks the bump; oth
 
 ## Unreleased
 
+- Rank on Artificial Analysis's general index. Models without it get an estimate on the same scale, from
+  AA's other indices or else from LMArena, Terminal-Bench and DeepSWE. `weights` in `config.json` no longer
+  has any effect
+- Read AA's scores from OpenRouter too, so ranking works without an AA key
+- Rank models without benchmarks last, stealth models included. `stealthScore` is now unset by default and on
+  AA's scale: remove `0.95` from an existing `config.json`
+- Skip OpenRouter's `~` aliases, which could be ranked with the scores of a newer, paid model
+- Use the benchmark entry that has a value when a model matches several and the first is empty
+
 ## 0.1.4 — 2026-12-13
 
 - Do not spend the switch budget on bad keys or gone models

@@ -13,15 +13,6 @@
     "google": ["*flash*", "*gemma*"]
   },
   "excludeProviders": [],
-  "weights": {
-    "arena_agent": 0.35,
-    "arena_webdev": 0.35,
-    "arena_text": 0.15,
-    "aa_coding": 0.25,
-    "aa_agentic": 0.25,
-    "aa_intelligence": 0.15
-  },
-  "stealthScore": 0.95,
   "unscoredBase": 0.25,
   "unscoredRecencyMax": 0.1,
   "smallPenalty": 0.15,

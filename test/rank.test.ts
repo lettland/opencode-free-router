@@ -50,10 +50,12 @@ const ROUTES = [
   {
     match: "models/free?page=1",
     headers: { "x-api-key": "k" },
-    body: { data: [{ slug: "big-model", evaluations: { artificial_analysis_coding_index: 60 } }, { name: "Other Model" }], pagination: { has_more: true } },
+    body: { data: [{ slug: "big-model", evaluations: { artificial_analysis_intelligence_index: 60 } }, { name: "Other Model" }], pagination: { has_more: true } },
   },
-  { match: "models/free?page=2", headers: { "x-api-key": "k" }, body: { data: [{ slug: "small-model", evaluations: { artificial_analysis_coding_index: 20 } }] } },
-  { match: "openrouter.ai/api/v1/models", body: { data: [{ id: "stealth/space-bunny-alpha", name: "Space Bunny Alpha" }, { id: "stealth/quiet-fox", name: "" }, { id: "meta/llama" }] } },
+  { match: "models/free?page=2", headers: { "x-api-key": "k" }, body: { data: [{ slug: "small-model", evaluations: { artificial_analysis_intelligence_index: 20 } }] } },
+  { match: "openrouter.ai/api/v1/models", body: { data: [{ id: "stealth/space-bunny-alpha", name: "Space Bunny Alpha" }, { id: "stealth/quiet-fox", name: "" }, { id: "meta/llama" }, { id: "lab/space-bunny", hugging_face_id: "Lab/Space-Bunny" }] } },
+  { match: "models/Lab/Space-Bunny", body: { evalResults: [{ data: { dataset: { id: "datacurve/deep-swe", task_id: "deep_swe" }, value: 50 } }, { data: { dataset: { id: "cais/hle", task_id: "hle" }, value: 9 } }] } },
+  { match: "deep-swe/leaderboard?task_id=deep_swe", body: [{ modelId: "lab/other", value: 40 }] },
 ]
 
 const setup = (t: TestContext) => tempWithOpencode(t, "free-router-rank-", FAKE_OPENCODE)
@@ -90,11 +92,12 @@ test("refresh ranks eligible models from every source, then serves from cache", 
   assert.deepEqual(
     models.map((m) => [m.id, m.reason]),
     [
-      ["opencode/big-free", "benchmarks (arena_agent, arena_webdev, aa_coding)"],
-      ["opencode/space-bunny-free", "stealth model (no benchmarks yet)"],
+      ["opencode/big-free", "benchmarks (aa_intelligence)"],
+      ["opencode/space-bunny-free", "unscored, stealth model"],
     ],
   )
-  assert.equal(models[0]?.score, 1)
+  assert.equal(models[0]?.score, 60)
+  assert.deepEqual(fs.readdirSync(path.join(dir, "cache")).filter((f) => f.startsWith("h")), ["hf_deep_swe.json", "hub_model_Lab_Space-Bunny.json"], "Hugging Face is read for models AA has not scored")
   const kept = asArray(readJSON(path.join(dir, "cache", "candidates.json")))
   assert.equal(kept.length, 3)
   assert.ok(!JSON.stringify(kept).includes("sk-secret"), "no credential reaches the cache")
@@ -117,7 +120,7 @@ test("refresh ranks eligible models from every source, then serves from cache", 
   fs.writeFileSync(file, JSON.stringify({ ...asObject(readJSON(file)), fetchedAt: Date.now() - 21 * 3600e3 }))
   const stale = run(dir, ["--quiet"], { routes: [] })
   assert.match(stale.stdout, /^warning: arena_agent: no stub for .* \(using copy from \d{4}-\d\d-\d\dT.*Z\)$/m)
-  assert.ok(asObject(rankedModels(dir)[0]?.sources).arena_agent)
+  assert.ok(asObject(rankedModels(dir)[0]?.sources).aa_intelligence)
 })
 
 test("refresh without an AA key or eligible models still writes a ranking and frees the lock", (t) => {
@@ -128,7 +131,7 @@ test("refresh without an AA key or eligible models still writes a ranking and fr
   const r = run(dir, ["--lock", lock], { models: modelList(model("openai", "paid", { cost: [{ input: 1, output: 1, cache: { read: 0, write: 0 } }] })) })
   assert.equal(r.status, 0, r.stderr)
   assert.match(r.stdout, /^ranked 0 free models; top: none$/m)
-  assert.match(r.stdout, /^warning: aa: ARTIFICIAL_ANALYSIS_API_KEY not set, Artificial Analysis scores skipped$/m)
+  assert.match(r.stdout, /^warning: aa: ARTIFICIAL_ANALYSIS_API_KEY not set, using only the Artificial Analysis scores OpenRouter lists$/m)
   assert.match(r.stdout, /^warning: no eligible free models found$/m)
   assert.deepEqual(readRanking(dir).models, [])
   assert.ok(!fs.existsSync(lock))
@@ -177,7 +180,7 @@ test("--status prints the ranking, cooldowns and recent sessions", (t) => {
       candidatesSeen: 9,
       warnings: ["aa: down"],
       models: [
-        { id: "opencode/big-free", score: 0.91234, reason: "benchmarks (arena_agent)", sources: { arena_agent: { as: "big-model", value: 1500, pct: 1 } } },
+        { id: "opencode/big-free", score: 0.91234, reason: "benchmarks (arena_agent)", sources: { arena_agent: { as: "big-model", value: 1500, aa: 41.2 } } },
         { id: "groq/fast", score: 0.25, reason: "unscored", sources: {} },
         { id: "nvidia/calm", score: 0.2, reason: "unscored", sources: {} },
       ],
@@ -197,7 +200,7 @@ test("--status prints the ranking, cooldowns and recent sessions", (t) => {
   assert.equal(line(0), "ranking.json: 2026-09-25T10:00:00.000Z  (3 eligible of 9 models)")
   assert.equal(line(1), "  warning: aa: down")
   assert.match(line(3), /^ 1\. 0\.912 {2}opencode\/big-free {2}— benchmarks \(arena_agent\) {2}\[cooling until .+: quota\]$/)
-  assert.equal(line(4), "      arena_agent=1(big-model)")
+  assert.equal(line(4), "      arena_agent=1500(big-model, AA 41.2)")
   assert.match(line(5), /^ 2\. 0\.250 {2}groq\/fast {2}— unscored {2}\[cooling until .+: provider\]$/)
   assert.equal(line(6), " 3. 0.200  nvidia/calm  — unscored")
   assert.equal(line(8), "recent sessions:")
