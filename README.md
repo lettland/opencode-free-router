@@ -8,11 +8,10 @@ now**, so you never have to track which free models exist this week.
 
 You pick one model, `free/auto`, and the plugin does the rest:
 
-- **Ranked, not random.** Every free model opencode can reach is scored with
-  [LMArena](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) (agent, webdev and text
-  boards) and [Artificial Analysis](https://artificialanalysis.ai) (coding, agentic and intelligence
-  indices). New stealth models that have no benchmarks yet, like the ones OpenRouter and OpenCode Zen
-  run for a week, are detected and placed near the top.
+- **Ranked, not random.** Every free model opencode can reach is scored on
+  [Artificial Analysis](https://artificialanalysis.ai)'s intelligence index. Models it has not scored get
+  an estimate from its other indices, [LMArena](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)
+  and the coding benchmarks published on Hugging Face.
 - **Sticky.** A session keeps its model. It doesn't switch on every request. When a better model shows up, new sessions get it.
 - **Fails over.** When the model hits its quota or rate limit, gets removed, or is refused, it goes on
   cooldown and the session moves to the next-ranked model. The interrupted task then continues automatically.
@@ -115,7 +114,8 @@ models as 0 that Vercel actually prices), Hugging Face ($0.10 of monthly credits
 gateway clones that list every model at 0.
 
 An optional `ARTIFICIAL_ANALYSIS_API_KEY` in `ranker.env` adds Artificial Analysis scores (free key,
-100 requests a day; the ranker uses a few per refresh). Without it, ranking uses LMArena only.
+100 requests a day; the ranker uses a few per refresh). Without it, ranking uses the ones OpenRouter lists,
+which cover fewer models.
 
 ## How ranking works
 
@@ -127,12 +127,17 @@ than `refreshHours` (6).
    tiers counts as free only if every tier is.
 2. It matches each model against the leaderboards by name. `mimo-v2.6-flash` never matches
    `mimo-v2.6-pro`, and AA's `ling-3-0-flash-fin` matches `ling-3.0-flash-fin-free`.
-3. Each source becomes a percentile. Some leaderboards are easier to place high on than others, so the
-   router works out how much from the models listed on several of them and takes it off each result. The
-   score is the weighted mean of what is left, over the sources that matched. A model listed only on an
-   easy leaderboard therefore gains nothing from missing the hard ones.
-4. Models with no benchmarks: stealth models (OpenRouter's `stealth/` listing) score 0.95. Others
-   score about 0.25–0.35, less for small models, and always rank after the benchmarked ones.
+3. Artificial Analysis's general index is the scale. A model that has it keeps that score as is.
+4. A model without it gets an estimate on the same scale, from AA's other indices if it has any, and
+   otherwise from LMArena and its Terminal-Bench and DeepSWE results on Hugging Face. Each source is
+   converted using the models that AA also scores: the median result becomes the median AA score, and so on
+   in between. With several sources, the ones that predict AA better weigh more. A source that shares fewer
+   than 10 models with AA, or predicts it badly, is not used.
+5. Models with no usable benchmark rank last, newest first and small ones at the end. That includes stealth
+   models (OpenRouter's `stealth/` listing) unless you set `stealthScore`.
+
+The conversions are worked out again on every refresh, so new models, benchmark versions and changes in AA's
+index are picked up without editing anything. Hugging Face results are reported by the model's own maker.
 
 ```sh
 node ~/.config/opencode/free-router/rank.mts --status    # ranking, cooldowns, model per session
@@ -160,8 +165,7 @@ Everything is optional. Nested maps merge with the defaults key by key.
 | `freeTier` | see table above | allowlist: provider → model globs; `"$zero"` = models priced 0 |
 | `excludeProviders` | `[]` | never use these, e.g. `["openrouter"]` for sensitive code |
 | `minContext` | `64000` | minimum context window |
-| `weights` | agent 0.35, webdev 0.35, text 0.15, AA engineering 0.25, intelligence 0.15 | score weights |
-| `stealthScore` | `0.95` | score for unbenchmarked stealth models |
+| `stealthScore` | unset | score for stealth models without benchmarks, on AA's scale (e.g. `20`); unset ranks them last |
 | `cooldownMinutes` | quota 360, rate 10, server 5, unavailable 1440 | how long a failed model sits out, unless `retry-after` says longer |
 | `maxSwitchesPerTurn` | `3` | failover budget per message |
 | `autoContinue` | `true` | retry the failed turn on the next model; `false` fails the turn instead and the next message uses the new model |
@@ -256,8 +260,9 @@ unless you pass `--purge`.
 
 ## Attribution
 
-Model scores come from [LMArena](https://lmarena.ai) (`lmarena-ai/leaderboard-dataset`) and
-[Artificial Analysis](https://artificialanalysis.ai). Not affiliated with either, or with opencode.
+Model scores come from [Artificial Analysis](https://artificialanalysis.ai),
+[LMArena](https://lmarena.ai) (`lmarena-ai/leaderboard-dataset`) and the Terminal-Bench and DeepSWE
+leaderboards on Hugging Face. Not affiliated with any of them, or with opencode.
 
 ## License
 

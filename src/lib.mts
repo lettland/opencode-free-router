@@ -135,8 +135,8 @@ export interface Config {
   minContext: number
   freeTier: Record<string, string[]>
   excludeProviders: string[]
-  weights: Record<string, number>
-  stealthScore: number
+  // On Artificial Analysis's scale. Unset: stealth models rank with the other unscored ones.
+  stealthScore?: number | undefined
   unscoredBase: number
   unscoredRecencyMax: number
   smallPenalty: number
@@ -155,8 +155,7 @@ export function mergeConfig(user: unknown): Config {
     minContext: optNumber(u.minContext) ?? d.minContext,
     freeTier: { ...d.freeTier, ...entries(u.freeTier, (x) => (isArray(x) ? stringList(x) : undefined)) },
     excludeProviders: isArray(u.excludeProviders) ? stringList(u.excludeProviders) : d.excludeProviders,
-    weights: { ...d.weights, ...entries(u.weights, optNumber) },
-    stealthScore: optNumber(u.stealthScore) ?? d.stealthScore,
+    stealthScore: optNumber(u.stealthScore),
     unscoredBase: optNumber(u.unscoredBase) ?? d.unscoredBase,
     unscoredRecencyMax: optNumber(u.unscoredRecencyMax) ?? d.unscoredRecencyMax,
     smallPenalty: optNumber(u.smallPenalty) ?? d.smallPenalty,
@@ -204,8 +203,7 @@ export const DEFAULT_CONFIG: Config = {
     google: ["*flash*", "*gemma*"],
   },
   excludeProviders: [],
-  weights: { arena_agent: 0.35, arena_webdev: 0.35, arena_text: 0.15, aa_engineering: 0.25, aa_intelligence: 0.15 },
-  stealthScore: 0.95,
+  stealthScore: undefined,
   unscoredBase: 0.25,
   unscoredRecencyMax: 0.1,
   smallPenalty: 0.15,
@@ -288,7 +286,8 @@ export function isEligible(model: ModelInfo, cfg: Config, pins: Pick<Pins, "ban"
   const id = key(model)
   if (isVirtual({ providerID: model.providerID, modelID: model.id })) return false
   // OpenRouter's own routers (auto, free, fusion, ...) report cost 0 but pick per request, possibly paid models.
-  if (model.providerID === "openrouter" && model.id.startsWith("openrouter/")) return false
+  // A "~" id is an alias of another listed model, and its name can match a newer one that is not free.
+  if (model.providerID === "openrouter" && /^(openrouter\/|~)/.test(model.id)) return false
   if (pins.ban.includes(id)) return false
   if (NON_CHAT.test(model.id)) return false
   if (model.status === "deprecated" || model.enabled === false) return false
@@ -339,10 +338,6 @@ export interface Row {
   tokens?: string[] | undefined
 }
 
-export interface RankedRow extends Row {
-  pct: number | undefined
-}
-
 // names: candidate name variants. Picks fewest extra tokens, then highest value.
 export function bestMatch<R extends Row>(names: string[], rows: R[]) {
   let best: { row: R; extra: number } | undefined
@@ -356,17 +351,6 @@ export function bestMatch<R extends Row>(names: string[], rows: R[]) {
     }
   }
   return best?.row
-}
-
-// Percentile of each row's value within its board (1 = best).
-export function percentiles<R extends { value?: number | undefined }>(rows: R[]): (R & { pct: number | undefined })[] {
-  const sorted = rows.map((r) => r.value).filter((v) => typeof v === "number")
-  const n = sorted.length
-  return rows.map((r) => {
-    const value = r.value
-    if (value === undefined || n < 2) return { ...r, pct: undefined }
-    return { ...r, pct: sorted.filter((v) => v < value).length / (n - 1) }
-  })
 }
 
 const SMALL = /\b(nano|mini|lite|small|xs|lightning|tiny)\b/i
@@ -383,8 +367,8 @@ export function looksSmall(name: string) {
 
 export interface SourceHit {
   as: string
-  value: number | undefined
-  pct: number
+  value: number
+  aa: number // `value` on Artificial Analysis's scale
 }
 
 export interface Scored {
@@ -395,97 +379,140 @@ export interface Scored {
   release_date: string | null
 }
 
-type Results = Record<string, number>
+// The board every other one is converted to: Artificial Analysis's general index.
+export const REFERENCE = "aa_intelligence"
+// A board converts with enough models in common with AA, and an error under this share of AA's own spread
+// (0.7 means it explains about half of the variance).
+const MIN_PAIRS = 10
+const MAX_ERROR = 0.7
 
-// Weighted mean of a model's percentiles, each less its board's ease.
-function level(results: Results, weights: Record<string, number>, ease: Results) {
-  let num = 0
-  let den = 0
-  for (const [src, pct] of Object.entries(results)) {
-    const w = weights[src] ?? 0
-    num += w * (pct - (ease[src] ?? 0))
-    den += w
-  }
-  return num / den
+type Pair = [value: number, aa: number]
+
+interface Conversion {
+  convert: (value: number) => number
+  weight: number
 }
 
-// How much higher than elsewhere the same models place on each board, by least squares over the models on
-// two boards or more. Without it a model listed only on an easy board outranks one measured on them all.
-// The weighted mean is 0, so a model that is on every board scores its plain weighted mean.
-export function boardEase(boards: Record<string, RankedRow[]>, weights: Record<string, number>) {
-  const models = new Map<string, Results>()
-  for (const [src, rows] of Object.entries(boards)) {
-    for (const r of rows) {
-      if (r.pct === undefined) continue
-      const name = [...new Set(tokens(r.name))].sort().join(" ")
-      const results = models.get(name) ?? {}
-      results[src] = Math.max(results[src] ?? 0, r.pct)
-      models.set(name, results)
-    }
+const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
+
+// The best value of each model on a board, whatever effort level it was run at.
+function byModel(rows: Row[]) {
+  const best = new Map<string, number>()
+  for (const r of rows) {
+    if (r.value === undefined) continue
+    const name = [...new Set(tokens(r.name))].sort().join(" ")
+    best.set(name, Math.max(best.get(name) ?? -Infinity, r.value))
   }
-  const shared = [...models.values()].filter((results) => Object.keys(results).length > 1)
-  const ease: Results = Object.fromEntries(Object.keys(boards).map((src) => [src, 0]))
-  for (let i = 0; i < 100; i++) {
-    const levels = shared.map((results) => level(results, weights, ease))
-    for (const src of Object.keys(ease)) {
-      const gaps = shared.flatMap((results, j) => (results[src] === undefined ? [] : [results[src] - (levels[j] ?? 0)]))
-      if (gaps.length) ease[src] = gaps.reduce((a, b) => a + b, 0) / gaps.length
-    }
-    const mean = level(ease, weights, {})
-    for (const src of Object.keys(ease)) ease[src] = (ease[src] ?? 0) - mean
-  }
-  return ease
+  return best
 }
 
-// Best first; models without benchmarks come after every model that has them.
-// boards: {arena_agent: rows, ...} with pct; stealth: names of stealth models; now: ms
-export function score(cands: ModelInfo[], boards: Record<string, RankedRow[]>, stealth: string[], cfg: Config, pins: Pins, now = Date.now()) {
-  const out: Scored[] = []
+// Quantile matching: the median of one scale becomes the median of the other, and so on in between.
+function converter(pairs: Pair[]) {
+  const xs = pairs.map(([x]) => x).sort((a, b) => a - b)
+  const ys = pairs.map(([, y]) => y).sort((a, b) => a - b)
+  return (value: number) => {
+    const lo = Math.max(0, xs.findLastIndex((x) => x <= value))
+    const above = xs.findIndex((x) => x >= value)
+    const hi = above < 0 ? xs.length - 1 : above
+    const [x0 = 0, x1 = 0, y0 = 0, y1 = 0] = [xs[lo], xs[hi], ys[lo], ys[hi]]
+    return x0 === x1 ? (y0 + y1) / 2 : y0 + ((y1 - y0) * (value - x0)) / (x1 - x0)
+  }
+}
+
+// Learns a board's conversion from the models AA scores too. The error is measured on each model with that
+// model left out; a board that predicts AA badly is dropped, and the rest weigh more the better they do.
+function calibrate(rows: Row[], aa: Map<string, number>, maxError: number): Conversion | undefined {
+  const pairs = [...byModel(rows)].flatMap(([name, value]): Pair[] => {
+    const y = aa.get(name)
+    return y === undefined ? [] : [[value, y]]
+  })
+  if (pairs.length < MIN_PAIRS) return undefined
+  const error = Math.sqrt(mean(pairs.map(([x, y], i) => (converter(pairs.filter((_, j) => j !== i))(x) - y) ** 2)))
+  return error < maxError ? { convert: converter(pairs), weight: 1 / Math.max(error, 1e-6) ** 2 } : undefined
+}
+
+function estimate(hits: { aa: number; weight: number }[]) {
+  return hits.reduce((sum, h) => sum + h.aa * h.weight, 0) / hits.reduce((sum, h) => sum + h.weight, 0)
+}
+
+// The sources of a score, in order of preference; a model uses the first tier that has it: AA's general index
+// as is, AA's other indices, then everything else.
+function tiers(boards: Record<string, Row[]>) {
+  const general = byModel(boards[REFERENCE] ?? [])
+  const values = [...general.values()]
+  const maxError = MAX_ERROR * Math.sqrt(mean(values.map((v) => (v - mean(values)) ** 2)))
+  const calibrated = (srcs: string[], aa: Map<string, number>) =>
+    new Map(srcs.flatMap((src): [string, Conversion][] => {
+      const c = calibrate(boards[src] ?? [], aa, maxError)
+      return c ? [[src, c]] : []
+    }))
+  const others = Object.keys(boards).filter((src) => src !== REFERENCE)
+  const indices = calibrated(others.filter((src) => src.startsWith("aa_")), general)
+
+  // Few models are on both AA's general index and the smaller boards, so AA's other indices fill in for it.
+  const hits = new Map<string, { aa: number; weight: number }[]>()
+  for (const [src, { convert, weight }] of indices) {
+    for (const [name, value] of byModel(boards[src] ?? [])) hits.set(name, [...(hits.get(name) ?? []), { aa: convert(value), weight }])
+  }
+  const known = new Map([...[...hits].map(([name, h]): [string, number] => [name, estimate(h)]), ...general])
+  const asIs: Conversion = { convert: (v) => v, weight: 1 }
+  return [new Map([[REFERENCE, asIs]]), indices, calibrated(others.filter((src) => !src.startsWith("aa_")), known)]
+}
+
+// The names to look a model up by on the boards.
+export function boardNames(m: ModelInfo, pins: Pins) {
+  const alias = pins.alias[key(m)]
+  return alias ? [alias] : [m.id, m.name ?? ""].filter((n) => n !== "")
+}
+
+// Best first: pinned models, then those with a score on AA's scale, then the unscored ones.
+// boards: {aa_intelligence: rows, ...}; stealth: names of stealth models; now: ms
+export function score(cands: ModelInfo[], boards: Record<string, Row[]>, stealth: string[], cfg: Config, pins: Pins, now = Date.now()) {
+  const scored: Scored[] = []
   const unscored: Scored[] = []
-  const live = Object.fromEntries(Object.entries(boards).filter(([src, rows]) => cfg.weights[src] && rows.some((r) => r.pct !== undefined)))
-  const ease = boardEase(live, cfg.weights)
+  const preferred = tiers(boards)
   for (const m of cands) {
-    const id = key(m)
-    const alias = pins.alias[id]
-    const names = alias ? [alias] : [m.id, m.name ?? ""].filter((n) => n !== "")
+    const names = boardNames(m, pins)
     const sources: Record<string, SourceHit> = {}
-    const results: Results = {}
-    for (const [src, rows] of Object.entries(live)) {
-      const hit = bestMatch(names, rows)
-      if (!hit || hit.pct === undefined) continue
-      sources[src] = { as: hit.name, value: hit.value, pct: +hit.pct.toFixed(3) }
-      results[src] = hit.pct
+    const hits: { aa: number; weight: number }[] = []
+    for (const tier of preferred) {
+      for (const [src, { convert, weight }] of tier) {
+        const hit = bestMatch(names, boards[src] ?? [])
+        if (hit?.value === undefined) continue
+        const aa = convert(hit.value)
+        sources[src] = { as: hit.name, value: hit.value, aa: +aa.toFixed(1) }
+        hits.push({ aa, weight })
+      }
+      if (hits.length) break
     }
-    const benchmarked = Object.keys(results).length > 0
+    const own = [tokens(m.id), tokens(m.name ?? "")].filter((t) => t.length)
+    const isStealth = !hits.length && stealth.some((n) => own.some((t) => fit(t, tokens(n)) >= 0))
     let s: number
     let reason: string
-    const own = [tokens(m.id), tokens(m.name ?? "")].filter((t) => t.length)
-    const isStealth = !benchmarked && stealth.some((n) => own.some((t) => fit(t, tokens(n)) >= 0))
-    if (benchmarked) {
-      s = level(results, cfg.weights, ease)
+    let into = scored
+    if (hits.length) {
+      s = estimate(hits)
       reason = `benchmarks (${Object.keys(sources).join(", ")})`
-    } else if (isStealth) {
+    } else if (isStealth && cfg.stealthScore !== undefined) {
       s = cfg.stealthScore
       reason = "stealth model (no benchmarks yet)"
     } else {
+      into = unscored
       const released = Date.parse(m.release_date ?? "") || 0
       const ageDays = released ? (now - released) / 864e5 : 365
       s = cfg.unscoredBase + cfg.unscoredRecencyMax * Math.max(0, 1 - ageDays / 90)
-      reason = "unscored"
+      reason = isStealth ? "unscored, stealth model" : "unscored"
       if (looksSmall(`${m.id} ${m.name ?? ""}`)) {
         s -= cfg.smallPenalty
         reason += ", small-model penalty"
       }
     }
-    if (pins.pin.includes(id)) {
-      s = 2 - pins.pin.indexOf(id) * 0.01
-      reason = "pinned"
-    }
-    const list = reason.startsWith("unscored") ? unscored : out
-    list.push({ id, score: +s.toFixed(4), reason, sources, release_date: m.release_date ?? null })
+    into.push({ id: key(m), score: +s.toFixed(4), reason, sources, release_date: m.release_date ?? null })
   }
   const best = (a: Scored, b: Scored) => b.score - a.score
-  return [...out.sort(best), ...unscored.sort(best)]
+  const ranked = [...scored.sort(best), ...unscored.sort(best)]
+  const pinned = pins.pin.flatMap((id) => ranked.filter((m) => m.id === id).map((m) => ({ ...m, reason: "pinned" })))
+  return [...pinned, ...ranked.filter((m) => !pins.pin.includes(m.id))]
 }
 
 // The model ids of a ranking.json, best first.
